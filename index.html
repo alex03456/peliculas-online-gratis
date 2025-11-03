@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Panel de Gestión de Películas Online</title>
+    <!-- Carga de Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'main-bg': '#141414',
+                        'card-bg': '#222222',
+                        'accent': '#E50914', /* Rojo de acento */
+                        'text-light': '#EAEAEA',
+                        'text-gray': '#AAAAAA',
+                        'success-green': '#10B981',
+                        'danger-red': '#EF4444',
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: theme('colors.main-bg');
+            color: theme('colors.text-light');
+            min-height: 100vh;
+        }
+        .container-app {
+            max-width: 1400px;
+        }
+        .input-field {
+            @apply w-full p-3 bg-main-bg border border-gray-600 rounded-lg focus:border-accent focus:ring-accent;
+        }
+        .btn-primary {
+            @apply px-6 py-3 font-bold uppercase rounded-lg transition duration-200 shadow-md;
+        }
+        .admin-section {
+            @apply bg-card-bg p-6 rounded-xl shadow-2xl;
+        }
+        /* Estilo para la lista de películas */
+        .movie-item {
+            @apply flex justify-between items-center p-4 bg-gray-700 rounded-lg transition duration-150 ease-in-out hover:bg-gray-600;
+        }
+    </style>
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, addDoc, onSnapshot, collection, query, serverTimestamp, orderBy, deleteDoc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Configuración Global Firebase (MANDATORIA)
+        setLogLevel('Debug');
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let app, db, auth, userId = null;
+
+        // --- Funciones de Utilidad ---
+        function getCollectionPath(type) {
+            if (userId) {
+                // Colección pública para películas (todos pueden ver)
+                if (type === 'movies') {
+                    return `artifacts/${appId}/public/data/movies`;
+                }
+                // Colección pública para comentarios (todos pueden comentar/ver)
+                if (type === 'comments') {
+                    return `artifacts/${appId}/public/data/comments`;
+                }
+            }
+            // Retorna un path temporal o null si no hay userId
+            return `temp/${appId}/data/${type}`; 
+        }
+
+        // Función para mostrar mensajes de estado
+        function showMessage(text, isError = false) {
+            const statusDiv = document.getElementById('status-message');
+            statusDiv.textContent = text;
+            statusDiv.className = isError 
+                ? 'p-3 my-4 rounded-lg bg-danger-red text-white font-semibold' 
+                : 'p-3 my-4 rounded-lg bg-success-green text-white font-semibold';
+            setTimeout(() => statusDiv.textContent = '', 5000);
+        }
+
+        // --- Inicialización y Autenticación ---
+        async function initializeFirebase() {
+            if (!firebaseConfig) {
+                showMessage("ERROR: Configuración de Firebase no encontrada.", true);
+                return;
+            }
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        document.getElementById('user-id').textContent = `ID de Usuario: ${userId}`;
+                        setupRealtimeListeners();
+                    } else {
+                        userId = null;
+                        document.getElementById('user-id').textContent = 'ID de Usuario: Desconectado';
+                    }
+                });
+
+            } catch (error) {
+                console.error("Error al inicializar Firebase o autenticar:", error);
+                showMessage(`Error de Firebase: ${error.message}`, true);
+            }
+        }
+
+        // --- Lógica de Publicación de Películas ---
+        document.addEventListener('DOMContentLoaded', () => {
+            const movieForm = document.getElementById('movie-form');
+            if (movieForm) {
+                movieForm.addEventListener('submit', handlePublishMovie);
+            }
+            initializeFirebase();
+        });
+
+        async function handlePublishMovie(e) {
+            e.preventDefault();
+            
+            if (!db || !userId) {
+                showMessage("Error: Base de datos no lista. Intenta de nuevo.", true);
+                return;
+            }
+
+            const title = document.getElementById('movie-title').value.trim();
+            const link = document.getElementById('movie-link').value.trim();
+            const download = document.getElementById('movie-download').value.trim();
+            const quality = document.getElementById('movie-quality').value.trim();
+            const poster = document.getElementById('movie-poster').value.trim() || 'https://placehold.co/200x300/222222/EAEAEA?text=POSTER+NO+DISP.';
+            
+            if (!title || !link || !download || !quality) {
+                showMessage("Por favor, completa todos los campos requeridos.", true);
+                return;
+            }
+
+            try {
+                await addDoc(collection(db, getCollectionPath('movies')), {
+                    title: title,
+                    streamingLink: link,
+                    downloadLink: download,
+                    quality: quality,
+                    posterUrl: poster,
+                    publisherId: userId,
+                    publishedAt: serverTimestamp()
+                });
+
+                showMessage(`Película '${title}' publicada con éxito.`);
+                document.getElementById('movie-form').reset();
+            } catch (error) {
+                console.error("Error al publicar la película:", error);
+                showMessage(`Error al publicar: ${error.message}`, true);
+            }
+        }
+
+        // --- Lógica de Comentarios ---
+        async function handlePostComment() {
+            const commentTextarea = document.getElementById('comment-text');
+            const commentText = commentTextarea.value.trim();
+
+            if (!db || !userId) {
+                showMessage("Error: Base de datos no lista.", true);
+                return;
+            }
+            
+            if (!commentText) {
+                showMessage("El comentario no puede estar vacío.", true);
+                return;
+            }
+
+            try {
+                await addDoc(collection(db, getCollectionPath('comments')), {
+                    text: commentText,
+                    authorId: userId,
+                    timestamp: serverTimestamp()
+                });
+                showMessage("Comentario publicado.");
+                commentTextarea.value = '';
+            } catch (error) {
+                console.error("Error al publicar comentario:", error);
+                showMessage(`Error al comentar: ${error.message}`, true);
+            }
+        }
+        window.handlePostComment = handlePostComment; // Hacer global para el botón
+
+        // --- Escucha de Datos en Tiempo Real (onSnapshot) ---
+        function setupRealtimeListeners() {
+            if (!db) return;
+
+            // 1. Escucha de Películas
+            const moviesQuery = query(collection(db, getCollectionPath('movies')));
+            onSnapshot(moviesQuery, (snapshot) => {
+                const moviesContainer = document.getElementById('movie-list');
+                moviesContainer.innerHTML = '';
+                
+                snapshot.docs.forEach(doc => {
+                    const data = doc.data();
+                    const movieElement = createMovieElement(doc.id, data);
+                    moviesContainer.appendChild(movieElement);
+                });
+            }, (error) => {
+                console.error("Error al escuchar películas:", error);
+                showMessage("Error al cargar la lista de películas.", true);
+            });
+
+            // 2. Escucha de Comentarios
+            // Nota: Firestore no soporta orderBy en colecciones no indexadas,
+            // por lo que ordenamos por fecha de forma local después de la carga.
+            const commentsQuery = query(collection(db, getCollectionPath('comments')));
+            onSnapshot(commentsQuery, (snapshot) => {
+                const commentsContainer = document.getElementById('comments-container');
+                commentsContainer.innerHTML = '';
+                
+                const comments = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+                    .sort((a, b) => (b.timestamp?.toDate() || 0) - (a.timestamp?.toDate() || 0)); // Ordenar por fecha (descendente)
+                
+                comments.forEach(comment => {
+                    const commentElement = createCommentElement(comment);
+                    commentsContainer.appendChild(commentElement);
+                });
+
+            }, (error) => {
+                console.error("Error al escuchar comentarios:", error);
+            });
+        }
+
+        // --- Generación de Elementos DOM ---
+
+        function createMovieElement(id, data) {
+            const div = document.createElement('div');
+            div.className = 'movie-item';
+            div.id = `movie-${id}`;
+            
+            // Título y detalles
+            const titleLink = `
+                <div>
+                    <h4 class="text-lg font-bold text-accent">${data.title}</h4>
+                    <p class="text-sm text-text-gray">
+                        Calidad: <span class="text-white">${data.quality}</span> | Publicado por: ${data.publisherId.substring(0, 8)}...
+                    </p>
+                </div>
+            `;
+            
+            // Botones de acción (Descarga y Publicar/Eliminar)
+            const actions = `
+                <div class="flex space-x-3">
+                    <a href="${data.streamingLink}" target="_blank" class="btn-primary bg-success-green hover:bg-green-600 text-white p-2">
+                        Ver Online (Link)
+                    </a>
+                    <a href="${data.downloadLink}" target="_blank" class="btn-primary bg-blue-500 hover:bg-blue-600 text-white p-2">
+                        Descargar (Link)
+                    </a>
+                    <button onclick="handleDeleteMovie('${id}', '${data.title}')" class="p-2 text-text-light hover:text-danger-red transition duration-150">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                    </button>
+                </div>
+            `;
+            
+            div.innerHTML = titleLink + actions;
+            return div;
+        }
+
+        function createCommentElement(comment) {
+            const div = document.createElement('div');
+            div.className = 'border-b border-gray-700 pb-3 mb-3';
+            
+            const date = comment.timestamp ? comment.timestamp.toDate().toLocaleString() : 'Justo ahora';
+            
+            div.innerHTML = `
+                <p class="text-sm text-text-gray mb-1">
+                    <span class="font-bold text-accent">${comment.authorId.substring(0, 8)}...</span> dice:
+                </p>
+                <p class="text-text-light leading-relaxed">${comment.text}</p>
+                <div class="flex justify-between items-center mt-2">
+                    <span class="text-xs text-gray-500">${date}</span>
+                    <button onclick="handleDeleteComment('${comment.id}')" class="text-xs text-gray-500 hover:text-danger-red transition duration-150">
+                        Eliminar
+                    </button>
+                </div>
+            `;
+            return div;
+        }
+
+        // --- Lógica de Eliminación (Requiere userId para seguridad) ---
+        async function handleDeleteMovie(movieId, movieTitle) {
+            if (!db || !userId) {
+                showMessage("Base de datos no lista.", true);
+                return;
+            }
+            
+            // Implementar una ventana modal o confirmación real en producción
+            if (!window.confirm(`¿Estás seguro de eliminar la película: "${movieTitle}"?`)) {
+                return;
+            }
+
+            try {
+                await deleteDoc(doc(db, getCollectionPath('movies'), movieId));
+                showMessage(`Película "${movieTitle}" eliminada.`);
+            } catch (error) {
+                console.error("Error al eliminar película:", error);
+                showMessage(`Error al eliminar: ${error.message}`, true);
+            }
+        }
+        window.handleDeleteMovie = handleDeleteMovie;
+
+        async function handleDeleteComment(commentId) {
+            if (!db || !userId) {
+                showMessage("Base de datos no lista.", true);
+                return;
+            }
+
+            // En un app real, solo el autor o un administrador podría hacer esto.
+            // Aquí, por simplicidad, permitimos la eliminación.
+            if (!window.confirm(`¿Estás seguro de eliminar este comentario?`)) {
+                return;
+            }
+
+            try {
+                await deleteDoc(doc(db, getCollectionPath('comments'), commentId));
+                showMessage("Comentario eliminado.");
+            } catch (error) {
+                console.error("Error al eliminar comentario:", error);
+                showMessage(`Error al eliminar: ${error.message}`, true);
+            }
+        }
+        window.handleDeleteComment = handleDeleteComment;
+
+    </script>
+</head>
+<body>
+
+    <div class="container-app mx-auto p-4 md:p-8">
+
+        <!-- CABECERA DE LA APLICACIÓN -->
+        <header class="bg-card-bg p-6 rounded-xl shadow-lg mb-8 flex flex-col md:flex-row justify-between items-center">
+            <h1 class="text-3xl font-extrabold text-accent mb-2 md:mb-0">ADMIN: PELÍCULAS ONLINE</h1>
+            <div id="auth-status" class="text-sm text-text-gray">
+                <p id="user-id" class="font-semibold"></p>
+                <p class="text-xs text-green-400">Estado: Conectado a Firebase (Anónimo)</p>
+            </div>
+        </header>
+
+        <!-- Mensajes de Estado -->
+        <div id="status-message"></div>
+
+        <!-- GRID PRINCIPAL DE SECCIONES -->
+        <main class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            
+            <!-- COLUMNA IZQUIERDA (PUBLICAR PELÍCULA) - LG: 1/3 -->
+            <div class="lg:col-span-1 space-y-8">
+                
+                <!-- SECCIÓN: PUBLICAR NUEVA PELÍCULA -->
+                <section class="admin-section">
+                    <h2 class="text-2xl font-bold border-b border-gray-600 pb-2 mb-4 text-white">1. Publicar Nueva Película</h2>
+                    <p class="text-sm text-text-gray mb-4">Ingresa los datos para agregar una película a la lista. Usa enlaces de ejemplo para probar.</p>
+                    
+                    <form id="movie-form" class="space-y-4">
+                        <input type="text" id="movie-title" placeholder="Título de la Película (Ej: Inception)" required class="input-field">
+                        <input type="url" id="movie-link" placeholder="Enlace para Ver Online (URL)" required class="input-field">
+                        <input type="url" id="movie-download" placeholder="Enlace para Descarga Directa (URL)" required class="input-field">
+                        <input type="text" id="movie-quality" placeholder="Calidad (Ej: HD 1080p Latino)" required class="input-field">
+                        <input type="url" id="movie-poster" placeholder="URL del Póster (Opcional)" class="input-field">
+                        
+                        <button type="submit" class="btn-primary w-full bg-accent hover:bg-red-700 text-white">
+                            Publicar Película
+                        </button>
+                    </form>
+                </section>
+
+                <!-- SECCIÓN: COMENTARIOS -->
+                <section class="admin-section">
+                    <h2 class="text-2xl font-bold border-b border-gray-600 pb-2 mb-4 text-white">3. Dejar Comentario</h2>
+                    <p class="text-sm text-text-gray mb-4">¡Comparte tu opinión con la comunidad!</p>
+                    
+                    <textarea id="comment-text" placeholder="Escribe tu comentario aquí..." rows="4" required class="input-field mb-4"></textarea>
+                    
+                    <button onclick="handlePostComment()" class="btn-primary w-full bg-blue-500 hover:bg-blue-600 text-white">
+                        Publicar Comentario
+                    </button>
+                </section>
+
+            </div>
+            
+            <!-- COLUMNA CENTRAL (LISTA DE PELÍCULAS) - LG: 2/3 -->
+            <div class="lg:col-span-2">
+                
+                <!-- SECCIÓN: OPCIONES DE DESCARGA Y PUBLICACIÓN (LISTA EN TIEMPO REAL) -->
+                <section class="admin-section h-full">
+                    <h2 class="text-2xl font-bold border-b border-gray-600 pb-2 mb-4 text-white">2. Películas Publicadas (Descarga y Publicación)</h2>
+                    <p class="text-sm text-text-gray mb-4">Lista en tiempo real de películas publicadas. Haz clic en los botones para probar los enlaces de *Ver Online* o *Descargar*.</p>
+                    
+                    <div id="movie-list" class="space-y-4 max-h-[600px] overflow-y-auto pr-2">
+                        <!-- Las películas se cargarán aquí automáticamente desde Firestore -->
+                        <p class="text-center text-text-gray p-4">Cargando películas...</p>
+                    </div>
+                </section>
+                
+            </div>
+            
+            <!-- FILA INFERIOR (LISTA DE COMENTARIOS) - FULL WIDTH -->
+            <div class="lg:col-span-3 mt-4">
+                 <section class="admin-section">
+                    <h2 class="text-2xl font-bold border-b border-gray-600 pb-2 mb-4 text-white">4. Muro de Comentarios (Tiempo Real)</h2>
+                    <div id="comments-container" class="space-y-4 max-h-96 overflow-y-auto pr-2">
+                        <!-- Los comentarios se cargarán aquí automáticamente desde Firestore -->
+                        <p class="text-center text-text-gray p-4">Cargando comentarios...</p>
+                    </div>
+                </section>
+            </div>
+
+        </main>
+
+        <!-- PIE DE PÁGINA -->
+        <footer class="text-center mt-12 pt-6 border-t border-gray-700 text-sm text-gray-500">
+            <p>&copy; 2024 Películas Online. Aplicación de Gestión Firebase.</p>
+        </footer>
+
+    </div>
+
+</body>
+</html>
